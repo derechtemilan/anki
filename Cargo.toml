@@ -7,6 +7,7 @@ rust-version = "1.80"
 
 [workspace]
 members = [
+  "ankicore-ffi",
   "build/configure",
   "build/ninja_gen",
   "build/runner",

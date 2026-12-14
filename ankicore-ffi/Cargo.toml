@@ -1,0 +1,36 @@
+[package]
+name = "ankicore-ffi"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+rust-version.workspace = true
+description = "C-ABI FFI bridge and Swift code generator for Anki's rslib"
+
+[lib]
+name = "ankicore_ffi"
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "ankicore-gen-swift"
+path = "src/bin/gen_swift.rs"
+
+[features]
+default = []
+rustls = ["anki/rustls"]
+native-tls = ["anki/native-tls"]
+
+[dependencies]
+anki.workspace = true
+anki_proto.workspace = true
+anki_proto_gen.workspace = true
+anyhow.workspace = true
+inflections.workspace = true
+prost.workspace = true
+prost-reflect.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+zip.workspace = true
+zstd.workspace = true

@@ -219,6 +219,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ankicore-ffi"
+version = "0.0.0"
+dependencies = [
+ "anki",
+ "anki_proto",
+ "anki_proto_gen",
+ "anyhow",
+ "inflections",
+ "prost",
+ "prost-reflect",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zip",
+ "zstd",
+]
+
+[[package]]
 name = "anstream"
 version = "0.6.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
