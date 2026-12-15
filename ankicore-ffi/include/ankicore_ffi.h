@@ -118,6 +118,21 @@ AnkiCoreResult ankicore_backend_run_command(
  */
 AnkiCoreResult ankicore_inspect_apkg(const char *path_utf8);
 
+/** Anki's sync server for one user on 127.0.0.1, used to merge with a copy in the user's own cloud. */
+typedef struct AnkiCoreSyncServer AnkiCoreSyncServer;
+
+/** Start it on `<folder>/<user>`. Returns NULL on failure; details in `*out_err`. */
+AnkiCoreSyncServer *ankicore_sync_server_start(
+    const char *folder_utf8,
+    const char *user_utf8,
+    const char *password_utf8,
+    uint16_t *out_port,
+    AnkiCoreResult *out_err
+);
+
+/** Stop it and wait until its collection is closed. Safe to pass NULL. */
+void ankicore_sync_server_stop(AnkiCoreSyncServer *server);
+
 #ifdef __cplusplus
 }
 #endif

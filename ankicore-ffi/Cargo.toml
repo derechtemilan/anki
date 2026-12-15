@@ -32,5 +32,6 @@ prost-reflect.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
 zip.workspace = true
 zstd.workspace = true

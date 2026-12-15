@@ -264,6 +264,70 @@ impl SimpleServer {
         Ok((addr, Box::pin(future)))
     }
 
+    /// A server with exactly one user, whose data lives in `base_folder/<name>`.
+    /// Karto runs it on the device to merge with a copy kept in the user's own
+    /// cloud storage, so no external sync server is needed.
+    pub fn new_single_user(
+        base_folder: &Path,
+        name: &str,
+        password: &str,
+    ) -> error::Result<Self, Whatever> {
+        let folder = base_folder.join(name);
+        create_dir_all(&folder).whatever_context("creating base folder")?;
+        let media = ServerMediaManager::new(&folder).whatever_context("opening media")?;
+        let password_hash = Pbkdf2
+            .hash_password(
+                password.as_bytes(),
+                &SaltString::from_b64("tonuvYGpksNFQBlEmm3lxg").unwrap(),
+            )
+            .map_err(|e| e.to_string())
+            .whatever_context("hashing password")?
+            .to_string();
+        let mut users = HashMap::new();
+        users.insert(
+            derive_hkey(&format!("{name}:{password}")),
+            User {
+                name: name.into(),
+                password_hash,
+                col: None,
+                sync_state: None,
+                media,
+                folder,
+            },
+        );
+        Ok(SimpleServer {
+            state: Mutex::new(SimpleServerInner { users }),
+        })
+    }
+
+    /// Like `make_server`, but for a single user, bound to a free port on
+    /// 127.0.0.1 only, and stopped by `shutdown` instead of Ctrl+C.
+    pub async fn make_local_server(
+        base_folder: &Path,
+        name: &str,
+        password: &str,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> error::Result<(SocketAddr, ServerFuture), Whatever> {
+        let server = Arc::new(SimpleServer::new_single_user(base_folder, name, password)?);
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .whatever_context("couldn't bind to 127.0.0.1")?;
+        let addr = listener.local_addr().unwrap();
+        let router = Router::new()
+            .nest("/sync", collection_sync_router())
+            .nest("/msync", media_sync_router())
+            .with_state(server)
+            .layer(DefaultBodyLimit::max(*MAXIMUM_SYNC_PAYLOAD_BYTES))
+            .layer(ClientIpSource::ConnectInfo.into_extension());
+        let future = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown)
+        .into_future();
+        Ok((addr, Box::pin(future)))
+    }
+
     #[snafu::report]
     #[tokio::main]
     pub async fn run() -> error::Result<(), Whatever> {

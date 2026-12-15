@@ -361,3 +361,118 @@ pub unsafe extern "C" fn ankicore_inspect_apkg(path_utf8: *const c_char) -> Anki
         }
     })
 }
+
+/// Anki's sync server for one user, listening on 127.0.0.1 only.
+///
+/// Karto keeps the sync copy in the user's own cloud storage (iCloud, Google Drive). To merge,
+/// it puts that copy into a local folder, starts this server on it and runs a normal Anki sync
+/// against it. The server needs no network beyond the device itself.
+pub struct AnkiCoreSyncServer {
+    runtime: Option<tokio::runtime::Runtime>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<Result<(), std::io::Error>>>,
+}
+
+/// Start a local sync server. Data lives in `<folder>/<user>`.
+///
+/// Returns NULL on failure, with details in `*out_err` (free `out_err->data`). On success the
+/// port is written to `*out_port`, and the server must be stopped with
+/// `ankicore_sync_server_stop`.
+///
+/// # Safety
+/// The strings must be valid NUL-terminated UTF-8. `out_port` must be valid for writes.
+/// If `out_err` is non-null, it must be valid for writes.
+#[no_mangle]
+pub unsafe extern "C" fn ankicore_sync_server_start(
+    folder_utf8: *const c_char,
+    user_utf8: *const c_char,
+    password_utf8: *const c_char,
+    out_port: *mut u16,
+    out_err: *mut AnkiCoreResult,
+) -> *mut AnkiCoreSyncServer {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(u16, AnkiCoreSyncServer), String> {
+        // SAFETY: Caller guarantees valid NUL-terminated strings.
+        let folder = unsafe { cstr_to_str(folder_utf8, "folder_utf8") }?;
+        let user = unsafe { cstr_to_str(user_utf8, "user_utf8") }?;
+        let password = unsafe { cstr_to_str(password_utf8, "password_utf8") }?;
+        if out_port.is_null() {
+            return Err("out_port pointer is null".into());
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| format!("couldn't start runtime: {e}"))?;
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let (addr, future) = runtime
+            .block_on(anki::sync::http_server::SimpleServer::make_local_server(
+                Path::new(folder),
+                user,
+                password,
+                async {
+                    let _ = stopped.await;
+                },
+            ))
+            .map_err(|e| format!("{e:#}"))?;
+        let task = runtime.spawn(future);
+        Ok((
+            addr.port(),
+            AnkiCoreSyncServer {
+                runtime: Some(runtime),
+                stop: Some(stop),
+                task: Some(task),
+            },
+        ))
+    }));
+    let outcome = match result {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(msg)) => Err(AnkiCoreResult::internal_error(msg)),
+        Err(payload) => Err(AnkiCoreResult::panic(extract_panic_message(payload.as_ref()))),
+    };
+    let write_out = |res: AnkiCoreResult| {
+        if out_err.is_null() {
+            unsafe { ankicore_buffer_free(res.data) };
+        } else {
+            // SAFETY: Caller guarantees `out_err` is valid for writes when non-null.
+            unsafe { out_err.write(res) };
+        }
+    };
+    match outcome {
+        Ok((port, server)) => {
+            // SAFETY: Checked non-null above; caller guarantees it is valid for writes.
+            unsafe { out_port.write(port) };
+            write_out(AnkiCoreResult::ok(Vec::new()));
+            Box::into_raw(Box::new(server))
+        }
+        Err(err) => {
+            write_out(err);
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Stop a server from `ankicore_sync_server_start` and wait until it has closed its collection.
+/// Safe to pass NULL.
+///
+/// # Safety
+/// `server` must be NULL or a pointer from `ankicore_sync_server_start` not yet stopped.
+#[no_mangle]
+pub unsafe extern "C" fn ankicore_sync_server_stop(server: *mut AnkiCoreSyncServer) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if server.is_null() {
+            return;
+        }
+        // SAFETY: Caller transfers exclusive ownership.
+        let mut server = unsafe { Box::from_raw(server) };
+        if let Some(stop) = server.stop.take() {
+            let _ = stop.send(());
+        }
+        if let (Some(runtime), Some(task)) = (server.runtime.take(), server.task.take()) {
+            let _ = runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(10), task).await
+            });
+            // Dropping the runtime ends any remaining work, which closes the collection.
+            runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+        }
+    }));
+}
